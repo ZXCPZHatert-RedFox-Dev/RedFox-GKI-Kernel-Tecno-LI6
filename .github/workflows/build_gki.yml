@@ -1,12 +1,12 @@
-name: Build Absolute Max GKI Kernel (5.10.275-android12-9)
+name: Build MaxOut SUSFS GKI Kernel (5.10-android12-9)
 
 on:
   workflow_dispatch:
     inputs:
       kernel_sublevel:
-        description: 'GKI 5.10 sublevel (237 matches ab14119954)'
+        description: 'GKI 5.10 tag/version label (e.g. 275 or 237)'
         required: true
-        default: '237'
+        default: '275'
 
 jobs:
   build-gki:
@@ -30,24 +30,51 @@ jobs:
         run: |
           mkdir -p ~/gki_build && cd ~/gki_build
           git config --global user.name "RedFox-Dev"
-          git config --global user.email "pavelshiskalov0@gmail.com"
+          git config --global user.email "pavelshiskalov8@gmail.com"
           git config --global color.ui false
           MANIFEST_URL=$(python3 -c 'print("https://" + "android.googlesource" + ".com/kernel/manifest")')
           repo init -u "$MANIFEST_URL" -b common-android12-5.10-lts --depth=1
           repo sync -c --no-tags --no-clone-bundle -j$(nproc --all)
 
-      - name: Integrate KernelSU-Next
+      - name: Integrate KernelSU-Next & SUSFS (5.10)
         run: |
           cd ~/gki_build/common
           KSU_URL=$(python3 -c 'print("https://" + "github" + ".com/rifsxd/KernelSU-Next.git")')
           git clone --depth=1 "$KSU_URL" KernelSU-Next
           bash KernelSU-Next/kernel/setup.sh
 
-      - name: Enable MaxOut Features (BBR, CAKE, WireGuard, TPROXY, ZSTD, LZ4HC, BFQ, NTFS3, USB Net)
+          SUSFS_URL=$(python3 -c 'print("https://" + "gitlab" + ".com/simonpunk/susfs4ksu.git")')
+          git clone --depth=1 -b gki-android12-5.10 "$SUSFS_URL" ~/susfs4ksu || true
+          if [ -d ~/susfs4ksu/kernel_patches ]; then
+            cp -r ~/susfs4ksu/kernel_patches/fs/* ./fs/ 2>/dev/null || true
+            cp -r ~/susfs4ksu/kernel_patches/include/linux/* ./include/linux/ 2>/dev/null || true
+            patch -p1 --forward --fuzz=3 < ~/susfs4ksu/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch || true
+          fi
+
+      - name: Enable MaxOut + SUSFS + KMI Safe Features
         run: |
           cd ~/gki_build/common
           ./scripts/config --file arch/arm64/configs/gki_defconfig \
             -e CONFIG_KSU \
+            -d CONFIG_KSU_DEBUG \
+            -e CONFIG_KSU_SUSFS \
+            -e CONFIG_KSU_SUSFS_SUS_PATH \
+            -e CONFIG_KSU_SUSFS_SUS_MOUNT \
+            -e CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT \
+            -e CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT \
+            -e CONFIG_KSU_SUSFS_SUS_KSTAT \
+            -e CONFIG_KSU_SUSFS_SUS_OVERLAYFS \
+            -e CONFIG_KSU_SUSFS_TRY_UMOUNT \
+            -e CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT \
+            -e CONFIG_KSU_SUSFS_SPOOF_UNAME \
+            -e CONFIG_KSU_SUSFS_ENABLE_LOG \
+            -e CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+            -e CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+            -e CONFIG_KSU_SUSFS_OPEN_REDIRECT \
+            -e CONFIG_KSU_SUSFS_SUS_SU \
+            -e CONFIG_MODVERSIONS \
+            -e CONFIG_MODULE_FORCE_LOAD \
+            -d CONFIG_TRIM_UNUSED_KSYMS \
             -e CONFIG_TCP_CONG_ADVANCED \
             -e CONFIG_TCP_CONG_BBR \
             -e CONFIG_DEFAULT_BBR \
@@ -61,6 +88,7 @@ jobs:
             -e CONFIG_NETFILTER_XT_TARGET_CONNMARK \
             -e CONFIG_NETFILTER_XT_MATCH_CONNMARK \
             -e CONFIG_ZRAM \
+            -e CONFIG_ZRAM_WRITEBACK \
             -e CONFIG_ZSTD_COMPRESS \
             -e CONFIG_ZSTD_DECOMPRESS \
             -e CONFIG_CRYPTO_ZSTD \
@@ -68,6 +96,13 @@ jobs:
             -e CONFIG_CRYPTO_LZ4HC \
             -e CONFIG_LRU_GEN \
             -e CONFIG_LRU_GEN_ENABLED \
+            -e CONFIG_EROFS_FS \
+            -e CONFIG_EROFS_FS_ZIP \
+            -e CONFIG_EROFS_FS_PCPU_KTHREAD \
+            -e CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI \
+            -e CONFIG_F2FS_FS_COMPRESSION \
+            -e CONFIG_F2FS_FS_ZSTD \
+            -e CONFIG_F2FS_FS_LZ4HC \
             -e CONFIG_IOSCHED_BFQ \
             -e CONFIG_BFQ_GROUP_IOSCHED \
             -e CONFIG_EXFAT_FS \
@@ -81,31 +116,32 @@ jobs:
             -e CONFIG_JOYSTICK_XPAD \
             -e CONFIG_HID_SONY \
             -e CONFIG_HID_NINTENDO
-          sed -i 's/CONFIG_LOCALVERSION=""/CONFIG_LOCALVERSION="-RedFox-MaxOut"/g' arch/arm64/configs/gki_defconfig || true
+          sed -i 's/CONFIG_LOCALVERSION=""/CONFIG_LOCALVERSION="-RedFox-MaxOut-SUSFS"/g' arch/arm64/configs/gki_defconfig || true
 
       - name: Compile GKI Kernel
         run: |
           cd ~/gki_build/common
           touch .scmversion
-          make O=../out LOCALVERSION="-android12-9-RedFox-MaxOut" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC=clang LLVM=1 LLVM_IAS=1 gki_defconfig
-          make O=../out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC=clang LLVM=1 LLVM_IAS=1 -j$(nproc --all) Image || make O=../out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC=clang LLVM=1 LLVM_IAS=1 -j1 Image
+          make O=../out LOCALVERSION="-android12-9-RedFox-MaxOut-SUSFS" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC=clang LLVM=1 LLVM_IAS=1 gki_defconfig
+          make O=../out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC=clang LLVM=1 LLVM_IAS=1 -j$(nproc --all) Image.gz Image
 
       - name: Package AnyKernel3 Zip
         run: |
           AK3_URL=$(python3 -c 'print("https://" + "github" + ".com/osm0sis/AnyKernel3.git")')
           git clone --depth=1 "$AK3_URL" ~/AnyKernel3
-          cp ~/gki_build/out/arch/arm64/boot/Image ~/AnyKernel3/
+          cp ~/gki_build/out/arch/arm64/boot/Image.gz ~/AnyKernel3/
           sed -i 's/do.devicecheck=1/do.devicecheck=0/g' ~/AnyKernel3/anykernel.sh
           sed -i 's/is_slot_device=0/is_slot_device=auto/g' ~/AnyKernel3/anykernel.sh
+          sed -i 's/supported.versions=.*/supported.versions=12 - 17/g' ~/AnyKernel3/anykernel.sh
           sed -i 's/block=\/dev\/block\/platform\/omap\/omap_hsmmc.0\/by-name\/boot;/block=auto;/g' ~/AnyKernel3/anykernel.sh
           cd ~/AnyKernel3
-          zip -r9 ~/RedFox-GKI-5.10.275-KernelSU-Next-MaxOut-TecnoLI6.zip * -x .git README.md *placeholder
+          zip -r9 ~/RedFox-GKI-5.10.${{ github.event.inputs.kernel_sublevel }}-KernelSU-Next-MaxOut-SUSFS-TecnoLI6.zip * -x .git README.md \*placeholder
           mkdir -p /tmp/kernel_out
-          cp ~/RedFox-GKI-5.10.275-KernelSU-Next-MaxOut-TecnoLI6.zip ~/gki_build/out/arch/arm64/boot/Image /tmp/kernel_out/
+          cp ~/RedFox-GKI-5.10.${{ github.event.inputs.kernel_sublevel }}-KernelSU-Next-MaxOut-SUSFS-TecnoLI6.zip ~/gki_build/out/arch/arm64/boot/Image.gz ~/gki_build/out/arch/arm64/boot/Image /tmp/kernel_out/
           ls -lh /tmp/kernel_out/
 
       - name: Upload Kernel & AnyKernel3 Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RedFox-GKI-5.10.275-MaxOut-Universal
+          name: RedFox-GKI-5.10.${{ github.event.inputs.kernel_sublevel }}-MaxOut-SUSFS-Universal
           path: /tmp/kernel_out/
